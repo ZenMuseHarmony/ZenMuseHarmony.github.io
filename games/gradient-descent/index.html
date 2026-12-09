@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>梯度下降 · Gradient Descent</title>
+<style>
+  :root { --ink:#07090d; --panel:#0d1117; --line:#1c2330; --dim:#7d8590; --accent:#22d3ee; --accent2:#a78bfa; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: #e6edf3;
+    font-family: "JetBrains Mono", ui-monospace, Consolas, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  body { display: flex; flex-direction: column; padding: 14px; gap: 12px; user-select: none; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 13px; color: var(--dim); }
+  .bar b { color: #e6edf3; font-weight: 600; }
+  .bar .score b { color: var(--accent); }
+  #wrap { position: relative; flex: 1; min-height: 220px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; flex-direction: column;
+    gap: 10px; background: rgba(7,9,13,.82); text-align: center; padding: 20px; }
+  #msg.show { display: flex; }
+  #msg h2 { margin: 0; font-size: 22px; }
+  #msg p { margin: 0; color: var(--dim); font-size: 13px; line-height: 1.7; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; font-size: 13px; }
+  .controls label { color: var(--dim); }
+  #lrVal { color: var(--accent2); min-width: 64px; display: inline-block; }
+  input[type=range] { width: 200px; accent-color: var(--accent2); }
+  button { font: inherit; font-size: 13px; padding: 7px 14px; border-radius: 7px; border: 1px solid var(--line);
+    background: transparent; color: #e6edf3; cursor: pointer; transition: .2s; }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--ink); border-color: var(--accent); font-weight: 600; }
+  button.primary:hover { background: #67e8f9; color: var(--ink); }
+  .hint { color: var(--dim); font-size: 11px; margin-left: auto; }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <span>ROUND <b id="round">1/5</b></span>
+    <span>STEPS <b id="steps">0</b><span id="maxSteps"></span></span>
+    <span>LOSS <b id="loss">-</b></span>
+    <span class="score">SCORE <b id="score">0</b></span>
+  </div>
+
+  <div id="wrap">
+    <canvas id="cv"></canvas>
+    <div id="msg"></div>
+  </div>
+
+  <div class="controls">
+    <label for="lr">learning rate</label>
+    <input id="lr" type="range" min="0" max="1000" value="620" />
+    <span id="lrVal"></span>
+    <button id="stepBtn" class="primary">step ▶</button>
+    <button id="resetBtn">重新开始</button>
+    <span class="hint">Space 迭代 · ←/→ 调学习率 · R 重开</span>
+  </div>
+
+<script>
+(() => {
+  const ROUNDS = 5, MAX_STEPS = 25, TOL = 0.012;
+  const LR_MIN = 0.0005, LR_MAX = 0.08;
+  const $ = (id) => document.getElementById(id);
+  const cv = $('cv'), ctx = cv.getContext('2d');
+
+  let round, total, steps, x, trail, f, xStar, fmin, fmax, over, done;
+
+  // ---------- 损失函数：二次项 + 若干高斯"坑" ----------
+  const rand = (a, b) => a + Math.random() * (b - a);
+  function makeLoss() {
+    const wells = Array.from({ length: 3 + (Math.random() * 2 | 0) }, () => ({
+      m: rand(0.08, 0.92), a: rand(0.15, 0.5), s: rand(0.03, 0.08),
+    }));
+    const c = rand(0.3, 0.7), k = rand(0.5, 1.1);
+    const raw = (x) => k * (x - c) ** 2 - wells.reduce((acc, w) => acc + w.a * Math.exp(-((x - w.m) ** 2) / (2 * w.s * w.s)), 0);
+    // 采样求归一化区间与全局最小值
+    let lo = Infinity, hi = -Infinity, arg = 0;
+    for (let i = 0; i <= 4000; i++) {
+      const t = i / 4000, v = raw(t);
+      if (v < lo) { lo = v; arg = t; }
+      if (v > hi) hi = v;
+    }
+    return { fn: (x) => (raw(x) - lo) / (hi - lo), xStar: arg };
+  }
+  const grad = (x) => (f(x + 1e-5) - f(x - 1e-5)) / 2e-5;
+  const lr = () => LR_MIN * Math.pow(LR_MAX / LR_MIN, $('lr').value / 1000);
+  const clamp = (v) => Math.min(1, Math.max(0, v));
+  const nextX = () => clamp(x - lr() * grad(x));
+
+  // ---------- 流程 ----------
+  function newRound() {
+    const L = makeLoss();
+    f = L.fn; xStar = L.xStar;
+    do { x = Math.random(); } while (Math.abs(x - xStar) < 0.3);
+    steps = 0; trail = [x]; over = false;
+    showMsg('');
+    update();
+  }
+  function startGame() { round = 1; total = 0; done = false; newRound(); }
+
+  function step() {
+    if (over || done) return;
+    x = nextX(); steps++; trail.push(x);
+    if (Math.abs(x - xStar) < TOL) {
+      const gain = Math.max(10, 100 - (steps - 1) * 8);
+      total += gain; over = true;
+      endRound(`✓ 收敛到全局最小值`, `用了 ${steps} 步，+${gain} 分`);
+    } else if (steps >= MAX_STEPS) {
+      over = true;
+      endRound('✗ 步数用完', '可能陷入了局部最小值 —— 试试调大学习率"跳"出去');
+    }
+    update();
+  }
+
+  function endRound(title, sub) {
+    if (round >= ROUNDS) {
+      done = true;
+      const best = Math.max(total, +(localStorage.getItem('gd-best') || 0));
+      localStorage.setItem('gd-best', best);
+      showMsg(`<h2>${title}</h2><p>${sub}</p><h2 style="margin-top:12px;color:var(--accent)">总分 ${total}</h2><p>最高纪录 ${best}</p><button class="primary" id="again">再来一局</button>`);
+      $('again').onclick = startGame;
+    } else {
+      showMsg(`<h2>${title}</h2><p>${sub}</p><button class="primary" id="next">下一轮 →</button>`);
+      $('next').onclick = () => { round++; newRound(); };
+    }
+  }
+
+  function showMsg(html) { $('msg').innerHTML = html; $('msg').classList.toggle('show', !!html); }
+
+  function update() {
+    $('round').textContent = `${round}/${ROUNDS}`;
+    $('steps').textContent = steps;
+    $('maxSteps').textContent = ` / ${MAX_STEPS}`;
+    $('loss').textContent = f(x).toFixed(4);
+    $('score').textContent = total;
+    $('lrVal').textContent = lr().toFixed(4);
+    draw();
+  }
+
+  // ---------- 绘制 ----------
+  function draw() {
+    const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+    cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const pad = 28, px = (t) => pad + t * (W - 2 * pad), py = (v) => pad + (1 - v) * (H - 2 * pad) * 0.92 + (H - 2 * pad) * 0.04;
+
+    ctx.clearRect(0, 0, W, H);
+    // 网格
+    ctx.strokeStyle = 'rgba(255,255,255,0.04)'; ctx.lineWidth = 1;
+    for (let gx = 0; gx <= 10; gx++) { ctx.beginPath(); ctx.moveTo(px(gx / 10), pad); ctx.lineTo(px(gx / 10), H - pad); ctx.stroke(); }
+    for (let gy = 0; gy <= 5; gy++) { const y = pad + gy * (H - 2 * pad) / 5; ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke(); }
+
+    // 曲线下方填充 + 曲线
+    const grd = ctx.createLinearGradient(0, 0, W, 0);
+    grd.addColorStop(0, '#22d3ee'); grd.addColorStop(1, '#a78bfa');
+    ctx.beginPath(); ctx.moveTo(px(0), H - pad);
+    for (let i = 0; i <= 600; i++) { const t = i / 600; ctx.lineTo(px(t), py(f(t))); }
+    ctx.lineTo(px(1), H - pad); ctx.closePath();
+    ctx.fillStyle = 'rgba(34,211,238,0.05)'; ctx.fill();
+    ctx.beginPath();
+    for (let i = 0; i <= 600; i++) { const t = i / 600; i ? ctx.lineTo(px(t), py(f(t))) : ctx.moveTo(px(t), py(f(t))); }
+    ctx.strokeStyle = grd; ctx.lineWidth = 2; ctx.stroke();
+
+    // 全局最小值目标
+    ctx.strokeStyle = 'rgba(52,211,153,0.6)'; ctx.setLineDash([3, 4]);
+    ctx.beginPath(); ctx.moveTo(px(xStar), py(f(xStar)) + 6); ctx.lineTo(px(xStar), H - pad); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#34d399'; ctx.font = '11px monospace'; ctx.textAlign = 'center';
+    ctx.fillText('global min', px(xStar), H - pad + 16);
+
+    // 轨迹
+    ctx.strokeStyle = 'rgba(167,139,250,0.5)'; ctx.lineWidth = 1;
+    trail.forEach((t, i) => {
+      if (i) { const a = trail[i - 1]; ctx.beginPath(); ctx.moveTo(px(a), py(f(a)) - 7); ctx.quadraticCurveTo((px(a) + px(t)) / 2, Math.min(py(f(a)), py(f(t))) - 30, px(t), py(f(t)) - 7); ctx.stroke(); }
+      ctx.fillStyle = 'rgba(167,139,250,0.35)'; ctx.beginPath(); ctx.arc(px(t), py(f(t)) - 7, 2.5, 0, 7); ctx.fill();
+    });
+
+    // 下一步预览
+    if (!over && !done) {
+      const nx = nextX();
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(px(x), py(f(x)) - 7); ctx.quadraticCurveTo((px(x) + px(nx)) / 2, Math.min(py(f(x)), py(f(nx))) - 40, px(nx), py(f(nx)) - 7); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.beginPath(); ctx.arc(px(nx), py(f(nx)) - 7, 6, 0, 7); ctx.stroke();
+    }
+
+    // 小球
+    ctx.shadowColor = '#22d3ee'; ctx.shadowBlur = 16; ctx.fillStyle = '#22d3ee';
+    ctx.beginPath(); ctx.arc(px(x), py(f(x)) - 7, 7, 0, 7); ctx.fill(); ctx.shadowBlur = 0;
+  }
+
+  // ---------- 输入 ----------
+  $('lr').addEventListener('input', update);
+  $('stepBtn').onclick = step;
+  $('resetBtn').onclick = startGame;
+  addEventListener('keydown', (e) => {
+    if (e.code === 'Space') { e.preventDefault(); $('msg').classList.contains('show') ? $('msg').querySelector('button')?.click() : step(); }
+    if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') { $('lr').value = +$('lr').value + (e.code === 'ArrowRight' ? 25 : -25); update(); }
+    if (e.code === 'KeyR') startGame();
+  });
+  addEventListener('resize', draw);
+
+  startGame();
+})();
+</script>
+</body>
+</html>
